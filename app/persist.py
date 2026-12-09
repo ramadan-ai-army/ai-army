@@ -193,7 +193,9 @@ def status() -> dict:
 async def _pump() -> None:
     global _dirty
     while True:
-        await asyncio.sleep(4)
+        # Short debounce: a redeploy can kill the container without a graceful
+        # shutdown, so waiting long after a write is how data gets lost.
+        await asyncio.sleep(1)
         if not _dirty:
             return
         _dirty = False
