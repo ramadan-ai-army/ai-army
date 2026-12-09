@@ -26,15 +26,28 @@ log = logging.getLogger("army.persist")
 
 SNAPSHOT_TABLE = (
     "CREATE TABLE IF NOT EXISTS army_snapshot ("
-    "id INTEGER PRIMARY KEY, payload TEXT NOT NULL, updated_at TEXT)"
+    "id INTEGER PRIMARY KEY, payload TEXT NOT NULL, updated_at TEXT, seq INTEGER NOT NULL DEFAULT 0)"
 )
-SNAPSHOT_UPSERT = (
-    "INSERT INTO army_snapshot (id, payload, updated_at) VALUES (1, ?, datetime('now')) "
-    "ON CONFLICT(id) DO UPDATE SET payload = excluded.payload, updated_at = excluded.updated_at"
+SNAPSHOT_INSERT = (
+    "INSERT INTO army_snapshot (id, payload, updated_at, seq) VALUES (1, ?, datetime('now'), 1) "
+    "ON CONFLICT(id) DO NOTHING"
+)
+# Compare-and-set: only the writer that saw sequence N may publish N+1. A stale instance
+# that boots from an old snapshot can no longer overwrite newer data.
+SNAPSHOT_CAS = (
+    "UPDATE army_snapshot SET payload = ?, updated_at = datetime('now'), seq = seq + 1 "
+    "WHERE id = 1 AND seq = ?"
 )
 
 _dirty = False
 _pump_task = None
+
+# What the last pull told us. "failed" is the important one: if we could not read the
+# snapshot we must never push over it, or a fresh local database replaces live data.
+_state = "unknown"          # unknown | empty | ok | failed | blocked
+_seq = 0
+_saved_at = ""
+_last_error = ""
 
 
 def enabled() -> bool:
@@ -73,16 +86,34 @@ def _run(statements: list) -> list:
     return results
 
 
-def pull() -> bool:
-    """Restore the local database from the Turso snapshot. True if restored."""
+def pull() -> dict:
+    """Restore the local database from the Turso snapshot.
+
+    Returns {status, seq, saved_at, bytes, error}. Status is "ok" (restored),
+    "empty" (no snapshot yet, safe to publish a first one) or "failed" (the snapshot
+    could not be read; publishing is blocked so live data cannot be clobbered).
+    """
+    global _state, _seq, _saved_at, _last_error
     if not enabled():
-        return False
+        _state = "empty"
+        return {"status": "disabled", "seq": 0, "saved_at": "", "bytes": 0}
     try:
-        results = _run([("SELECT payload FROM army_snapshot WHERE id = 1", [])])
-        rows = results[0].get("rows") or []
+        # Older snapshots were created without the sequence column.
+        try:
+            _run([("ALTER TABLE army_snapshot ADD COLUMN seq INTEGER NOT NULL DEFAULT 0", [])])
+        except Exception:  # noqa: BLE001 - already there
+            pass
+        results = _run([(SNAPSHOT_TABLE, []),
+                        ("SELECT payload, COALESCE(seq, 0), COALESCE(updated_at, '') "
+                         "FROM army_snapshot WHERE id = 1", [])])
+        rows = results[-1].get("rows") or []
         if not rows:
-            return False
+            _state, _seq, _saved_at = "empty", 0, ""
+            log.info("turso snapshot: empty, this instance will publish the first one")
+            return {"status": "empty", "seq": 0, "saved_at": "", "bytes": 0}
         raw = base64.b64decode(rows[0][0]["value"])
+        seq = int(rows[0][1]["value"] or 0)
+        saved_at = rows[0][2]["value"] or ""
         tmp = Path(str(db.DB_PATH) + ".pull")
         tmp.write_bytes(raw)
         conn = sqlite3.connect(tmp)
@@ -93,24 +124,50 @@ def pull() -> bool:
             if side.exists():
                 side.unlink()
         tmp.replace(db.DB_PATH)
-        log.info("restored %s bytes from turso snapshot", len(raw))
-        return True
+        _state, _seq, _saved_at, _last_error = "ok", seq, saved_at, ""
+        log.info("restored %s bytes from turso snapshot (seq=%s, saved %s)", len(raw), seq, saved_at)
+        return {"status": "ok", "seq": seq, "saved_at": saved_at, "bytes": len(raw)}
     except Exception as exc:  # noqa: BLE001 - never block startup on this
-        log.warning("turso pull failed: %s", exc)
-        return False
+        _state, _last_error = "failed", str(exc)[:300]
+        log.error("turso pull FAILED (%s): publishing is blocked so the stored snapshot is kept", exc)
+        return {"status": "failed", "seq": _seq, "saved_at": _saved_at, "bytes": 0, "error": _last_error}
 
 
 def push() -> bool:
-    """Upload the current database as a snapshot. True on success."""
+    """Publish the local database as the snapshot. True on success.
+
+    Refused outright when the last pull failed: an unreadable snapshot is still the
+    only copy of the user's data, and a fresh local database must never replace it.
+    """
+    global _state, _seq, _last_error
     if not enabled() or not db.DB_PATH.exists():
+        return False
+    if _state == "failed":
+        log.error("turso push refused: the last pull failed (%s); keeping the stored snapshot", _last_error)
+        return False
+    if _state == "blocked":
+        log.error("turso push refused: this instance no longer owns the snapshot (%s)", _last_error)
         return False
     try:
         with db.connect() as conn:
             conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         raw = db.DB_PATH.read_bytes()
         payload = base64.b64encode(raw).decode("ascii")
-        _run([(SNAPSHOT_TABLE, []), (SNAPSHOT_UPSERT, [payload])])
-        log.info("pushed %s bytes to turso snapshot", len(raw))
+        _run([(SNAPSHOT_TABLE, [])])
+        if _state == "empty":
+            results = _run([(SNAPSHOT_INSERT, [payload])])
+            _state, _seq = "ok", 1
+            log.info("published first snapshot (%s bytes)", len(raw))
+            return True
+        results = _run([(SNAPSHOT_CAS, [payload, str(_seq)])])
+        changed = int(results[-1].get("affected_row_count") or 0)
+        if changed == 0:
+            _state = "blocked"
+            _last_error = f"snapshot moved past seq {_seq}"
+            log.error("turso push refused: another instance published a newer snapshot; reloading is needed")
+            return False
+        _seq += 1
+        log.info("pushed %s bytes to turso snapshot (seq=%s)", len(raw), _seq)
         return True
     except Exception as exc:  # noqa: BLE001
         log.warning("turso push failed: %s", exc)
@@ -124,6 +181,10 @@ def status() -> dict:
         "db_path": str(db.DB_PATH),
         "db_bytes": db.DB_PATH.stat().st_size if db.DB_PATH.exists() else 0,
         "pending_push": _dirty,
+        "snapshot_state": _state,
+        "snapshot_seq": _seq,
+        "snapshot_saved_at": _saved_at,
+        "snapshot_error": _last_error,
     }
 
 
@@ -155,5 +216,5 @@ def mark_dirty() -> None:
 
 
 async def flush() -> bool:
-    """Push immediately (used on shutdown)."""
+    """Push immediately. Runs on shutdown so a restart never loses the last writes."""
     return await asyncio.to_thread(push)

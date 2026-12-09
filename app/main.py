@@ -56,8 +56,17 @@ logging.basicConfig(level=logging.INFO)
 async def lifespan(_app: FastAPI):
     """Restore state, seed, start the Telegram bot, then serve."""
     if persist.enabled():
-        restored = await asyncio.to_thread(persist.pull)
-        log.info("turso restore: %s", restored)
+        info = {}
+        for attempt in (1, 2, 3):
+            info = await asyncio.to_thread(persist.pull)
+            if info.get("status") != "failed":
+                break
+            log.warning("turso restore attempt %s failed, retrying", attempt)
+            await asyncio.sleep(2)
+        log.info("turso restore: %s", info)
+        if info.get("status") == "failed":
+            # Never let a fresh local database overwrite the only copy of his data.
+            log.error("running on a fresh local database; snapshot publishing is blocked")
     db.init_db()
     await telegram_bot.start()
     try:
