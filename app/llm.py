@@ -41,7 +41,7 @@ PROVIDERS = [
         "name_ar": "أوبن راوتر",
         "kind": "openai-compatible",
         "base_url": "https://openrouter.ai/api/v1",
-        "default_model": "meta-llama/llama-3.3-70b-instruct:free",
+        "default_model": "nvidia/nemotron-3-ultra-550b-a55b:free",
         "free": True,
         "note_ar": "الموديلات المجانية بس",
     },
@@ -83,7 +83,7 @@ SUPPORTED_PROVIDERS = PROVIDERS
 FREE_CHAIN = [
     ("gemini", "gemini-3.5-flash"),
     ("groq", "openai/gpt-oss-120b"),
-    ("openrouter", "meta-llama/llama-3.3-70b-instruct:free"),
+    ("openrouter", "nvidia/nemotron-3-ultra-550b-a55b:free"),
 ]
 
 # Approximate blended USD per 1M tokens for dashboard tracking.
