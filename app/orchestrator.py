@@ -5,10 +5,13 @@ from typing import Optional
 
 from app import db, memory
 from app.llm import chat as llm_chat, estimate_cost_usd
-
-HANDOFF_RE = re.compile(r"HANDOFF:\s*@?([^|\n]+?)\s*\|\s*(.+)", re.IGNORECASE)
-REMEMBER_RE = re.compile(r"\[REMEMBER:\s*(.+?)\]", re.IGNORECASE)
-APPROVAL_RE = re.compile(r"\[APPROVAL:\s*(.+?)\]", re.IGNORECASE)
+from app.textclean import (
+    APPROVAL_RE,
+    HANDOFF_RE,
+    REMEMBER_RE,
+    cites_hadith,
+    clean_markers,
+)
 
 
 def _norm(name: str) -> str:
@@ -76,11 +79,18 @@ async def run_turn(
     if agent.get("personality"):
         parts.append(f"Personality: {agent['personality']}")
     if agent.get("is_leader") and specialists:
-        roster = "\n".join(f"- @{s['name']} ({s['role']})" for s in specialists)
+        roster = "\n".join(f"- @{s['name']}: {s['role']}" for s in specialists)
         parts.append(
-            "Available specialists:\n" + roster + "\n"
-            "To delegate work, include a line: HANDOFF: @AgentName | <subtask>\n"
-            "To save an important fact to Unified Memory, include: [REMEMBER: <fact>]"
+            "الفريق المتاح:\n" + roster + "\n\n"
+            "قواعد التحويل:\n"
+            "- كل وكيل ماسك شغلانة واحدة بس، ومحدش فيهم بيعرف تفاصيل شغل التاني غير اللي مكتوب فوق.\n"
+            "- أي سؤال عن تفاصيل أو حالة شغل وكيل معيّن (فيديو خلص ولا لأ، اترفع ولا لأ، فين وصلنا، "
+            "إيه الخطوة الجاية): قول في سطر واحد إنك مش ماسك التفاصيل دي، وحوّل على طول لصاحب الشغلانة.\n"
+            "- ممنوع تسأله «تقصد إيه» وممنوع تخمّن. مش عارف = حوّل.\n"
+            "- سؤال توضيحي واحد مسموح بس لو الطلب ناقص لدرجة إنك مش عارف تحوّله لأي وكيل.\n"
+            "- الرد بالمصري، سطر أو اتنين، من غير مقدمات.\n\n"
+            "للتحويل اكتب سطر لوحده بالشكل ده: HANDOFF: @AgentName | <المطلوب منه>\n"
+            "لحفظ معلومة في الذاكرة: [REMEMBER: <fact>]"
         )
     else:
         parts.append("To save an important fact to Unified Memory, include: [REMEMBER: <fact>]")
@@ -143,7 +153,9 @@ async def run_turn(
                 "INSERT INTO usage (agent_id, provider, model, tokens, cost_usd) VALUES (?,?,?,?,?)",
                 (spec["id"], spec_res["provider"], spec_res["model"], spec_res.get("tokens", 0), spec_res.get("cost_usd", 0.0)),
             )
-        handoffs.append({"agent": spec["name"], "task_id": task_id, "reply": spec_res["content"]})
+        handoffs.append(
+            {"agent": spec["name"], "task_id": task_id, "reply": clean_markers(spec_res["content"])}
+        )
 
     # 4.5 Any [APPROVAL: ...] marker becomes a pending approval the commander decides on.
     approvals = []
@@ -157,11 +169,13 @@ async def run_turn(
                 (clean[:180], f"طلب موافقة من {agent['name']} على النشر", agent["id"]),
             )
             approvals.append({"id": cur.lastrowid, "title": clean[:180]})
-    reply_text = APPROVAL_RE.sub("", reply_text).strip()
+    reply_text = clean_markers(reply_text)
 
     # 4.6 Hadith guard for the ترتيل agent: nothing quoted without a verified list.
     if "ترتيل" in (agent.get("name") or ""):
-        quoted = ("«" in reply_text and "»" in reply_text) or "صحيح" in reply_text
+        # Only a real citation counts. «ترتيل» in guillemets is a channel name, and asking
+        # him for the hadith text is not quoting one.
+        quoted = cites_hadith(reply_text)
         with db.connect() as conn:
             verified = conn.execute(
                 "SELECT COUNT(*) FROM memory_items WHERE category='hadith_verified'"
