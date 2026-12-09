@@ -336,6 +336,22 @@ def full_status():
 
 
 # ---- Single DB Stats & Export ----
+@app.post("/api/admin/restore-logs")
+async def restore_logs(payload: dict | None = None):
+    """One-off: re-insert log rows with their original timestamps."""
+    rows = (payload or {}).get("rows") or []
+    added = 0
+    with db.connect() as conn:
+        for r in rows:
+            conn.execute(
+                "INSERT INTO logs (agent_id, session_id, channel, role, content, created_at) VALUES (?,?,?,?,?,?)",
+                (r.get("agent_id"), r.get("session_id"), r.get("channel", "telegram"),
+                 r.get("role", "user"), r.get("content", ""), r.get("created_at")),
+            )
+            added += 1
+    return {"inserted": added}
+
+
 @app.post("/api/admin/prune-traces")
 async def prune_traces(payload: dict | None = None):
     """One-off cleanup: drop dashboard-channel log rows made by tests, inside a window."""
