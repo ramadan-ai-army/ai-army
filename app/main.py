@@ -336,6 +336,26 @@ def full_status():
 
 
 # ---- Single DB Stats & Export ----
+@app.post("/api/admin/prune-traces")
+def prune_traces(since: str = "2026-12-09 22:50:00"):
+    """One-off cleanup: drop dashboard-channel log rows and pending approvals made by tests."""
+    with db.connect() as conn:
+        logs = conn.execute(
+            "SELECT COUNT(*) FROM logs WHERE channel = 'dashboard' AND created_at >= ?", (since,)
+        ).fetchone()[0]
+        conn.execute(
+            "DELETE FROM logs WHERE channel = 'dashboard' AND created_at >= ?", (since,)
+        )
+        appr = conn.execute(
+            "SELECT COUNT(*) FROM approvals WHERE status = 'pending' AND created_at >= ?", (since,)
+        ).fetchone()[0]
+        conn.execute(
+            "UPDATE approvals SET status = 'rejected' WHERE status = 'pending' AND created_at >= ?",
+            (since,),
+        )
+    return {"logs_deleted": logs, "approvals_rejected": appr, "since": since}
+
+
 @app.get("/api/db/stats")
 def db_stats():
     return db.get_db_stats()
