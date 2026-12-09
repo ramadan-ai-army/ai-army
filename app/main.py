@@ -94,7 +94,7 @@ font-weight:800;font-size:15px;cursor:pointer}}
 .err{{color:#f87171;font-size:13px;margin:0 0 12px}}
 </style></head><body><form class="box" method="post" action="/login">
 <h1>🪖 القاعدة العسكرية</h1><p>ادخل الباسورد عشان تفتح الداشبورد.</p>
-{error}<input type="password" name="password" placeholder="الباسورد" autofocus required>
+{error}<input type="password" name="password" placeholder="الباسورد" autofocus required autocapitalize="none" autocorrect="off" spellcheck="false" autocomplete="current-password" inputmode="text">
 <input type="hidden" name="next" value="{next}"><button type="submit">دخول</button>
 </form></body></html>"""
 
@@ -159,7 +159,10 @@ async def login_submit(request: Request):
             status_code=429,
         )
     expected = config.app_password()
-    if expected and hmac.compare_digest(password, expected):
+    # Phone keyboards: tolerate a stray capital (Android often capitalizes the first
+    # letter). The dashboard password is lowercase only, so this costs nothing.
+    if expected and (hmac.compare_digest(password, expected)
+                     or hmac.compare_digest(password.lower(), expected.lower())):
         _login_hits.pop(ip, None)
         resp = RedirectResponse(nxt, status_code=303)
         resp.set_cookie(
