@@ -103,10 +103,11 @@ def pull() -> dict:
             _run([("ALTER TABLE army_snapshot ADD COLUMN seq INTEGER NOT NULL DEFAULT 0", [])])
         except Exception:  # noqa: BLE001 - already there
             pass
-        results = _run([(SNAPSHOT_TABLE, []),
-                        ("SELECT payload, COALESCE(seq, 0), COALESCE(updated_at, '') "
+        _run([(SNAPSHOT_TABLE, [])])
+        results = _run([("SELECT payload, COALESCE(seq, 0), COALESCE(updated_at, '') "
                          "FROM army_snapshot WHERE id = 1", [])])
-        rows = results[-1].get("rows") or []
+        # _run returns one result per statement, in order; the trailing close() has none.
+        rows = results[0].get("rows") or []
         if not rows:
             _state, _seq, _saved_at = "empty", 0, ""
             log.info("turso snapshot: empty, this instance will publish the first one")
@@ -155,12 +156,12 @@ def push() -> bool:
         payload = base64.b64encode(raw).decode("ascii")
         _run([(SNAPSHOT_TABLE, [])])
         if _state == "empty":
-            results = _run([(SNAPSHOT_INSERT, [payload])])
+            _run([(SNAPSHOT_INSERT, [payload])])
             _state, _seq = "ok", 1
             log.info("published first snapshot (%s bytes)", len(raw))
             return True
         results = _run([(SNAPSHOT_CAS, [payload, str(_seq)])])
-        changed = int(results[-1].get("affected_row_count") or 0)
+        changed = int(results[0].get("affected_row_count") or 0)
         if changed == 0:
             _state = "blocked"
             _last_error = f"snapshot moved past seq {_seq}"
