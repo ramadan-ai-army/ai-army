@@ -31,22 +31,17 @@ WELCOME = (
 )
 
 
+def allowed_ids() -> set:
+    """Numeric Telegram user ids allowed to use the bot. Empty = locked."""
+    raw = os.getenv("TELEGRAM_OWNER_ID", "") or ""
+    return {part.strip() for part in raw.replace(";", ",").split(",") if part.strip()}
+
+
 def status() -> dict:
-    _status["owner"] = db.get_setting("telegram_owner", "")
+    allow = allowed_ids()
+    _status["allowlist"] = sorted(allow)
+    _status["locked"] = not allow
     return dict(_status)
-
-
-def _owner() -> str:
-    return db.get_setting("telegram_owner", "") or os.getenv("TELEGRAM_OWNER_ID", "").strip()
-
-
-def _claim(chat_id: str) -> str:
-    owner = _owner()
-    if owner:
-        return owner
-    db.set_setting("telegram_owner", chat_id)
-    log.info("telegram owner claimed by chat %s", chat_id)
-    return chat_id
 
 
 def route(text: str, agents: list) -> dict:
@@ -77,9 +72,16 @@ async def _handle(update, context) -> None:  # noqa: ANN001 - telegram objects
     if not msg or not msg.text:
         return
     chat_id = str(msg.chat_id)
-    owner = _claim(chat_id)
-    if chat_id != owner:
-        await msg.reply_text("البوت ده مخصص لصاحبه بس.")
+    user_id = str(getattr(msg.from_user, "id", "") or "")
+    allow = allowed_ids()
+    if not allow:
+        # Fail closed: no allowlist means nobody, not everybody.
+        log.warning("telegram: TELEGRAM_OWNER_ID is not set - refusing chat %s", chat_id)
+        return
+    if user_id not in allow and chat_id not in allow:
+        # Silent drop: no model call, no memory write, no quota spend, and no
+        # reply that tells a stranger what this bot is.
+        log.warning("telegram: refused chat %s user %s (not allowlisted)", chat_id, user_id)
         return
 
     text = msg.text.strip()
