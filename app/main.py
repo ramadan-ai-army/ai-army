@@ -336,48 +336,6 @@ def full_status():
 
 
 # ---- Single DB Stats & Export ----
-@app.post("/api/admin/restore-logs")
-async def restore_logs(payload: dict | None = None):
-    """One-off: re-insert log rows with their original timestamps."""
-    rows = (payload or {}).get("rows") or []
-    added = 0
-    with db.connect() as conn:
-        for r in rows:
-            conn.execute(
-                "INSERT INTO logs (agent_id, session_id, channel, role, content, created_at) VALUES (?,?,?,?,?,?)",
-                (r.get("agent_id"), r.get("session_id"), r.get("channel", "telegram"),
-                 r.get("role", "user"), r.get("content", ""), r.get("created_at")),
-            )
-            added += 1
-    return {"inserted": added}
-
-
-@app.post("/api/admin/prune-traces")
-async def prune_traces(payload: dict | None = None):
-    """One-off cleanup: drop dashboard-channel log rows made by tests, inside a window."""
-    body = payload or {}
-    since = str(body.get("since", "2026-12-09 22:50:00"))
-    until = str(body.get("until", "9999-12-31 00:00:00"))
-    with db.connect() as conn:
-        logs = conn.execute(
-            "SELECT COUNT(*) FROM logs WHERE channel = 'dashboard' AND created_at >= ? AND created_at <= ?",
-            (since, until),
-        ).fetchone()[0]
-        conn.execute(
-            "DELETE FROM logs WHERE channel = 'dashboard' AND created_at >= ? AND created_at <= ?",
-            (since, until),
-        )
-        appr = conn.execute(
-            "SELECT COUNT(*) FROM approvals WHERE status = 'pending' AND created_at >= ? AND created_at <= ?",
-            (since, until),
-        ).fetchone()[0]
-        conn.execute(
-            "UPDATE approvals SET status = 'rejected' WHERE status = 'pending' AND created_at >= ? AND created_at <= ?",
-            (since, until),
-        )
-    return {"logs_deleted": logs, "approvals_rejected": appr, "since": since, "until": until}
-
-
 @app.get("/api/db/stats")
 def db_stats():
     return db.get_db_stats()
