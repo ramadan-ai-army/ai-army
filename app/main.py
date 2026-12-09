@@ -75,7 +75,7 @@ UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
 # ---- dashboard access control -------------------------------------------------
 COOKIE_NAME = "army_session"
 _login_hits: dict = {}
-PUBLIC_PREFIXES = ("/login", "/logout", "/static/", "/favicon", "/healthz")
+PUBLIC_PREFIXES = ("/login", "/logout", "/static/", "/favicon", "/healthz", "/links")
 
 LOGIN_HTML = """<!DOCTYPE html>
 <html lang="ar" dir="rtl"><head><meta charset="utf-8">
@@ -134,6 +134,83 @@ async def guard(request: Request, call_next):
     if path.startswith("/api/") and request.method in ("POST", "PUT", "PATCH", "DELETE"):
         persist.mark_dirty()
     return response
+
+
+LINKS_HTML = """<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0d1117">
+<title>لينكات شغلي</title>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body {
+    margin: 0; padding: 18px 14px 40px;
+    background: #0d1117; color: #e6edf3;
+    font-family: "Segoe UI", Tahoma, "Noto Naskh Arabic", system-ui, sans-serif;
+    font-size: 18px; line-height: 1.6;
+  }
+  h1 { font-size: 24px; margin: 6px 4px 4px; }
+  .sub { color: #8b949e; font-size: 15px; margin: 0 4px 18px; }
+  .card {
+    display: flex; align-items: center; gap: 14px;
+    background: #161b22; border: 1px solid #30363d; border-radius: 16px;
+    padding: 16px 18px; margin-bottom: 12px;
+    min-height: 76px; text-decoration: none; color: inherit;
+    transition: background .12s, transform .12s;
+  }
+  .card:active { background: #1f2937; transform: scale(.985); }
+  .ico { font-size: 30px; line-height: 1; width: 40px; text-align: center; flex: 0 0 40px; }
+  .txt { flex: 1 1 auto; min-width: 0; }
+  .name { font-size: 21px; font-weight: 700; display: block; }
+  .hint { font-size: 14px; color: #8b949e; display: block; margin-top: 2px;
+           overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: ltr; text-align: right; }
+  .foot { color: #6e7681; font-size: 13px; margin: 22px 4px 0; text-align: center; }
+</style>
+</head>
+<body>
+  <h1>لينكات شغلي</h1>
+  <p class="sub">دوس على أي واحد يفتح على طول.</p>
+
+  <a class="card" href="https://ai-army-socb.onrender.com/">
+    <span class="ico">🪖</span>
+    <span class="txt"><span class="name">القاعدة — AI Army</span>
+      <span class="hint">ai-army-socb.onrender.com</span></span>
+  </a>
+
+  <a class="card" href="https://ronl-luxe.pages.dev/">
+    <span class="ico">🌸</span>
+    <span class="txt"><span class="name">معرض رونل</span>
+      <span class="hint">ronl-luxe.pages.dev</span></span>
+  </a>
+
+  <a class="card" href="https://www.youtube.com/channel/UC-LNtFs4amAOSQqpFeY27CQ">
+    <span class="ico">📖</span>
+    <span class="txt"><span class="name">ترتيل — يوتيوب</span>
+      <span class="hint">youtube.com/channel/UC-LNtFs4amAOSQqpFeY27CQ</span></span>
+  </a>
+
+  <a class="card" href="https://www.youtube.com/channel/UCG8rl97T27TG6qUn9a7znBA">
+    <span class="ico">🪙</span>
+    <span class="txt"><span class="name">أول جنية — يوتيوب</span>
+      <span class="hint">youtube.com/channel/UCG8rl97T27TG6qUn9a7znBA</span></span>
+  </a>
+
+  <a class="card" href="https://github.com/ramadan-ai-army/ai-army">
+    <span class="ico">💻</span>
+    <span class="txt"><span class="name">الكود</span>
+      <span class="hint">github.com/ramadan-ai-army/ai-army</span></span>
+  </a>
+
+  <p class="foot">لو عايزها على الشاشة الرئيسية: من كروم ← القائمة ← إضافة إلى الشاشة الرئيسية.</p>
+</body>
+</html>"""
+
+
+@app.get("/links", response_class=HTMLResponse)
+def links_page():
+    return LINKS_HTML
 
 
 @app.get("/login", response_class=HTMLResponse)
