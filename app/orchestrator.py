@@ -5,6 +5,8 @@ from typing import Optional
 
 from app import db, memory
 from app.llm import chat as llm_chat, estimate_cost_usd
+INTENT_RE = re.compile(r"(هحوّ?ل|بحوّ?ل|هسلّ?م|هسلم|هبعته|يتابع|يتولّ?ى|يسلّ?م)")
+
 from app.textclean import (
     APPROVAL_RE,
     HANDOFF_RE,
@@ -90,6 +92,7 @@ async def run_turn(
             "مفيش تحويل خالص والرد بيقف عندك.\n"
             "- ممنوع تسأله «تقصد إيه» وممنوع تخمّن. مش عارف = حوّل.\n"
             "- سؤال توضيحي واحد مسموح بس لو الطلب ناقص لدرجة إنك مش عارف تحوّله لأي وكيل.\n"
+            "- لو هتحوّل، سطر HANDOFF لازم يكون في الرد. ولو مش هتحوّل، متقولش إنك هتحوّل.\n"
             "- الرد بالمصري، سطر أو اتنين، من غير مقدمات.\n\n"
             "شكل التحويل بالظبط، سطر لوحده في آخر ردك:\n"
             f"HANDOFF: @{specialists[0]['name']} | <المطلوب منه بالتفصيل>\n"
@@ -137,8 +140,18 @@ async def run_turn(
             saved_memories.append(m)
 
     # 4. Execute HANDOFF: @AgentName | <subtask> directives (chain / fan-out)
+    directives = HANDOFF_RE.findall(reply_text)
+    if not directives:
+        # The leader sometimes announces a handoff in prose and forgets the line.
+        # If it names a specialist and says it is handing over, do the handoff for it.
+        if INTENT_RE.search(reply_text):
+            for spec in specialists:
+                if spec["name"] in reply_text:
+                    directives = [(spec["name"], message)]
+                    break
+
     handoffs = []
-    for target_name, subtask in HANDOFF_RE.findall(reply_text):
+    for target_name, subtask in directives:
         spec = _match_specialist(specialists, target_name)
         if not spec:
             continue
