@@ -22,6 +22,10 @@ def clean_markers(text: str) -> str:
     text = REMEMBER_RE.sub("", text)
     text = HANDOFF_RE.sub("", text)
     text = EMPTY_FENCE_RE.sub("", text)
+    # Leftovers from a marker the model wrapped in markdown emphasis: ****, ** **, a lone *
+    text = re.sub(r"\*{3,}", "", text)
+    text = re.sub(r"\*\*[ \t]*\*\*", "", text)
+    text = re.sub(r"(?m)^[ \t]*\*+[ \t]*$", "", text)
     text = re.sub(r"[ \t]+\n", "\n", text)
     text = re.sub(r"\n{3,}", "\n\n", text)
     return text.strip()
