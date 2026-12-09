@@ -3,21 +3,28 @@
 Single SQLite DB (`office.db` WAL + FTS5), Unified Memory, Leader-first Orchestrator,
 Quota Relay, Approvals, Attention Board (Kanban), and Live Dashboard.
 """
+import asyncio
 import base64
+import hashlib
+import hmac
+import logging
 import re
+import time
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional
+from urllib.parse import parse_qs, quote
 
 try:
     from dotenv import load_dotenv
 except ImportError:
     def load_dotenv(*_a, **_kw):
         return False
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
-from app import db, memory, orchestrator, telegram_hub
+from app import config, db, llm, memory, orchestrator, persist, telegram_bot, telegram_hub
 from app.llm import SUPPORTED_PROVIDERS
 from app.models import (
     AgentCreate,
@@ -41,11 +48,145 @@ from app.models import (
 load_dotenv()
 BASE_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = BASE_DIR / "static"
+log = logging.getLogger("army.main")
+logging.basicConfig(level=logging.INFO)
 
-app = FastAPI(title="AI ARMY — Military Command Base", version="3.0.0")
-db.init_db()
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    """Restore state, seed, start the Telegram bot, then serve."""
+    if persist.enabled():
+        restored = await asyncio.to_thread(persist.pull)
+        log.info("turso restore: %s", restored)
+    db.init_db()
+    await telegram_bot.start()
+    try:
+        yield
+    finally:
+        await telegram_bot.stop()
+        if persist.enabled():
+            await persist.flush()
+
+
+app = FastAPI(title="AI ARMY — Military Command Base", version="3.0.0", lifespan=lifespan)
 UPLOADS_DIR = STATIC_DIR / "uploads"
 UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+
+# ---- dashboard access control -------------------------------------------------
+COOKIE_NAME = "army_session"
+_login_hits: dict = {}
+PUBLIC_PREFIXES = ("/login", "/logout", "/static/", "/favicon", "/healthz")
+
+LOGIN_HTML = """<!DOCTYPE html>
+<html lang="ar" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>دخول القاعدة</title><style>
+body{{margin:0;min-height:100vh;display:grid;place-items:center;background:#070b0f;color:#f1f5f9;
+font-family:"Segoe UI",system-ui,sans-serif;padding:20px}}
+.box{{width:100%;max-width:360px;background:#111c19;border:1px solid rgba(34,197,94,.25);
+border-radius:16px;padding:26px}}
+h1{{font-size:19px;margin:0 0 6px}}p{{color:#94a3b8;font-size:13px;margin:0 0 18px}}
+input{{width:100%;padding:13px;border-radius:10px;border:1px solid rgba(34,197,94,.25);
+background:#0d141b;color:#f1f5f9;font-size:16px;margin-bottom:12px}}
+button{{width:100%;padding:13px;border:0;border-radius:10px;background:#22c55e;color:#04120a;
+font-weight:800;font-size:15px;cursor:pointer}}
+.err{{color:#f87171;font-size:13px;margin:0 0 12px}}
+</style></head><body><form class="box" method="post" action="/login">
+<h1>🪖 القاعدة العسكرية</h1><p>ادخل الباسورد عشان تفتح الداشبورد.</p>
+{error}<input type="password" name="password" placeholder="الباسورد" autofocus required>
+<input type="hidden" name="next" value="{next}"><button type="submit">دخول</button>
+</form></body></html>"""
+
+
+def _secret() -> bytes:
+    return hashlib.sha256(
+        ("ai-army|" + config.app_password() + "|" + config.app_secret()).encode()
+    ).digest()
+
+
+def make_token() -> str:
+    ts = str(int(time.time()))
+    sig = hmac.new(_secret(), ts.encode(), hashlib.sha256).hexdigest()[:40]
+    return f"{ts}.{sig}"
+
+
+def token_ok(token: str) -> bool:
+    try:
+        ts, sig = (token or "").split(".", 1)
+        expected = hmac.new(_secret(), ts.encode(), hashlib.sha256).hexdigest()[:40]
+        if not hmac.compare_digest(sig, expected):
+            return False
+        return int(ts) + config.session_days() * 86400 > time.time()
+    except Exception:
+        return False
+
+
+@app.middleware("http")
+async def guard(request: Request, call_next):
+    path = request.url.path
+    public = path.startswith(PUBLIC_PREFIXES)
+    if config.app_password() and not public and not token_ok(request.cookies.get(COOKIE_NAME, "")):
+        if path.startswith("/api/"):
+            return JSONResponse({"detail": "unauthorized"}, status_code=401)
+        return RedirectResponse(f"/login?next={quote(path)}", status_code=303)
+    response = await call_next(request)
+    if path.startswith("/api/") and request.method in ("POST", "PUT", "PATCH", "DELETE"):
+        persist.mark_dirty()
+    return response
+
+
+@app.get("/login", response_class=HTMLResponse)
+def login_page(next: str = "/"):
+    safe_next = next if next.startswith("/") else "/"
+    return LOGIN_HTML.format(error="", next=safe_next)
+
+
+@app.post("/login", response_class=HTMLResponse)
+async def login_submit(request: Request):
+    raw = (await request.body()).decode("utf-8", "ignore")
+    form = parse_qs(raw)
+    password = (form.get("password", [""])[0] or "").strip()
+    nxt = (form.get("next", ["/"])[0] or "/").strip()
+    if not nxt.startswith("/"):
+        nxt = "/"
+    ip = request.client.host if request.client else "?"
+    now = time.time()
+    hits = [t for t in _login_hits.get(ip, []) if now - t < 300]
+    if len(hits) >= 12:
+        return HTMLResponse(
+            LOGIN_HTML.format(error='<p class="err">محاولات كتير — استنى ٥ دقايق.</p>', next=nxt),
+            status_code=429,
+        )
+    expected = config.app_password()
+    if expected and hmac.compare_digest(password, expected):
+        _login_hits.pop(ip, None)
+        resp = RedirectResponse(nxt, status_code=303)
+        resp.set_cookie(
+            COOKIE_NAME,
+            make_token(),
+            max_age=config.session_days() * 86400,
+            httponly=True,
+            samesite="lax",
+            secure=request.url.scheme == "https",
+        )
+        return resp
+    hits.append(now)
+    _login_hits[ip] = hits
+    return HTMLResponse(
+        LOGIN_HTML.format(error='<p class="err">الباسورد غلط.</p>', next=nxt), status_code=401
+    )
+
+
+@app.get("/logout")
+def logout():
+    resp = RedirectResponse("/login", status_code=303)
+    resp.delete_cookie(COOKIE_NAME)
+    return resp
+
+
+@app.get("/healthz")
+def healthz():
+    return {"ok": True}
 
 
 # ---- Supreme Commander Profile ----
@@ -94,7 +235,23 @@ def health():
 
 @app.get("/api/providers")
 def providers():
-    return SUPPORTED_PROVIDERS
+    return llm.provider_status()
+
+
+@app.post("/api/providers/{provider_id}/verify")
+async def verify_provider(provider_id: str):
+    return await telegram_hub.verify_provider_key(provider_id)
+
+
+@app.get("/api/status")
+def full_status():
+    return {
+        "auth": bool(config.app_password()),
+        "persistence": persist.status(),
+        "telegram": telegram_bot.status(),
+        "providers": llm.provider_status(),
+        "db": db.get_db_stats(),
+    }
 
 
 # ---- Single DB Stats & Export ----

@@ -274,3 +274,33 @@ th { color: var(--muted); font-size: 12px; }
   .nav-btn { width: auto; white-space: nowrap; }
   .kanban { grid-template-columns: repeat(2, 1fr); }
 }
+
+/* ---------- phone layout ---------- */
+@media (max-width: 640px) {
+  body { font-size: 15px; }
+  .topbar { flex-wrap: wrap; gap: 8px; padding: 10px; }
+  .topbar-left, .topbar-right { flex-wrap: wrap; gap: 6px; }
+  .content { padding: 10px; gap: 12px; }
+  #view-overview { display: flex; flex-direction: column; }
+  #view-overview .commander-bar { order: 0; padding: 10px; gap: 8px; flex-wrap: wrap; }
+  #baseCard { order: 1; }
+  #kpiGrid { order: 2; grid-template-columns: repeat(2, 1fr); gap: 8px; margin-bottom: 0; }
+  #view-overview .card:not(#baseCard) { order: 3; }
+  .army3d-stage { height: 44vh; min-height: 280px; }
+  .chat-box { max-height: 46vh; }
+  .card { padding: 12px; border-radius: 14px; }
+  h2 { font-size: 15px; flex-wrap: wrap; gap: 8px; }
+  .btn { padding: 10px 12px; font-size: 14px; }
+  input, select, textarea { font-size: 16px; }
+  table { font-size: 12px; }
+  .modal { max-height: 92vh; padding: 14px; }
+  .status-strip { font-size: 11px; gap: 6px; }
+}
+
+.status-strip {
+  display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+  padding: 8px 12px; margin: 0 0 12px; font-size: 12px;
+  border: 1px solid var(--border); border-radius: 12px; background: var(--card2);
+}
+.status-strip .on { color: #22c55e; }
+.status-strip .off { color: #f59e0b; }

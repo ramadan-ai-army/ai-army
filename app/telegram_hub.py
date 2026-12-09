@@ -61,3 +61,46 @@ async def verify_tool_connection(conn_row: dict) -> dict:
             return {"ok": r.status_code == 200, "detail": f"HTTP {r.status_code}"}
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
+
+
+async def verify_provider_key(provider_id: str) -> dict:
+    """Live-check the key this instance holds for a provider family."""
+    from app import config
+    from app.llm import PROVIDERS
+
+    meta = next((p for p in PROVIDERS if p["id"] == provider_id), None)
+    if not meta:
+        return {"ok": False, "provider": provider_id, "error": "مزوّد غير معروف"}
+    key = config.provider_key(provider_id)
+    if not key:
+        return {
+            "ok": False,
+            "provider": provider_id,
+            "configured": False,
+            "error": "مفيش مفتاح محفوظ للمزوّد ده",
+            "model": meta.get("default_model", ""),
+        }
+    base = (meta.get("base_url") or "").rstrip("/")
+    try:
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            if meta["kind"] == "gemini":
+                r = await client.get(f"{base}/models?key={key}")
+            elif meta["kind"] == "anthropic":
+                r = await client.get(
+                    f"{base}/models",
+                    headers={"x-api-key": key, "anthropic-version": "2023-06-01"},
+                )
+            else:
+                if not base:
+                    return {"ok": False, "provider": provider_id, "configured": True,
+                            "error": "محتاج عنوان الـAPI من المزوّد"}
+                r = await client.get(f"{base}/models", headers={"Authorization": f"Bearer {key}"})
+            return {
+                "ok": r.status_code == 200,
+                "provider": provider_id,
+                "configured": True,
+                "http": r.status_code,
+                "model": meta.get("default_model", ""),
+            }
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "provider": provider_id, "configured": True, "error": str(exc)[:200]}

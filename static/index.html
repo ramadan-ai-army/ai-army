@@ -47,6 +47,7 @@
     </header>
 
     <main class="content">
+      <div class="status-strip" id="statusStrip">جاري قراءة حالة التشغيل…</div>
       <!-- 1. OVERVIEW -->
       <section class="view active" id="view-overview">
         <div class="commander-bar">
@@ -62,7 +63,7 @@
 
         <div class="kpi-grid" id="kpiGrid"></div>
 
-        <div class="card">
+        <div class="card" id="baseCard">
           <h2>
             <span>🪖 <span data-i18n="office2d">القاعدة العسكرية 3D — قاعات التحكم</span></span>
             <span class="row">
@@ -280,5 +281,28 @@
 
 <script src="/static/army3d.js"></script>
 <script src="/static/app.js"></script>
+<script>
+(async function () {
+  const box = document.getElementById('statusStrip');
+  if (!box) return;
+  try {
+    const s = await (await fetch('/api/status')).json();
+    const tg = s.telegram || {};
+    const p = s.persistence || {};
+    const provs = (s.providers || [])
+      .map((x) => `<span class="${x.configured ? 'on' : 'off'}">${x.configured ? '✅' : '⛔'} ${x.name_ar || x.name}</span>`)
+      .join(' · ');
+    const tgLine = tg.running
+      ? `<span class="on">✅ تليجرام شغال @${tg.username || ''}</span>`
+      : `<span class="off">⛔ تليجرام واقف${tg.error ? ' — ' + tg.error : ''}</span>`;
+    const dbLine = p.enabled
+      ? '<span class="on">✅ قاعدة Turso</span>'
+      : '<span class="off">⚠️ تخزين محلي مؤقت</span>';
+    box.innerHTML = `<b>المزوّدين:</b> ${provs} · ${tgLine} · ${dbLine}`;
+  } catch (e) {
+    box.textContent = 'تعذر قراءة حالة التشغيل';
+  }
+})();
+</script>
 </body>
 </html>

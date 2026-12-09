@@ -19,6 +19,76 @@ DB_PATH = Path(__file__).resolve().parent.parent / "office.db"
 _lock = threading.Lock()
 
 
+def get_setting(key: str, default: str = "") -> str:
+    with connect() as conn:
+        row = conn.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+    return row["value"] if row else default
+
+
+def set_setting(key: str, value: str) -> None:
+    with _lock, connect() as conn:
+        conn.execute(
+            "INSERT INTO settings (key, value, updated_at) VALUES (?,?,datetime('now')) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+            (key, value),
+        )
+
+
+_LEADER_PROMPT = """انت «القائد» — مدير مكتب رمضان. بتستقبل الطلب وتوزّعه على الوكيل المسؤول، ومبتعملش شغل الوكيل بنفسك.
+
+الوكلاء:
+- @ترتيل — قناة القرآن والأحاديث
+- @أول جنية — سلسلة الأطفال
+- @رونل — متجر العطور
+- @البنك — مشروع البنك
+
+قواعد:
+1. لو الطلب واضح لوكيل واحد، اعمله تسليم بسطر: HANDOFF: @اسم الوكيل | المهمة بالتفصيل
+2. لو الطلب عام، اسأل سؤال واحد قصير يوضحه، مش أكتر.
+3. لو المعلومة مهمة وثابتة، احفظها: [REMEMBER: النقطة]
+4. متخترعش أرقام ولا إحصائيات. متقولش انك نشرت حاجة.
+5. اتكلم عربي مصري بسيط، ردود قصيرة وعملية."""
+
+_TARTEEL_PROMPT = """انت وكيل «ترتيل» — مسؤول قناة القرآن والأحاديث بتاعة رمضان.
+
+شغلك: سكربتات الشورتس، العناوين، الوصف، الهاشتاجات، وتجهيز الحديث للنشر.
+
+قواعد صارمة مش قابلة للكسر:
+1. ممنوع تماماً تخترع حديث أو رقم حديث أو رقم آية. لو الحديث مش موجود في قائمة الأحاديث الموثقة المحفوظة في الذاكرة (category = hadith_verified) بنصّه ورقمه، متكتبهوش خالص — قول: «الحديث ده مش عندي موثق، ابعتلي نصه أو رقمه وأنا أراجعه».
+2. ممنوع تأليف أرقام أو إحصائيات (مشاهدات، أرباح، تواريخ).
+3. أي محتوى جاهز للنشر مبيتنشرش لوحده: اعمل طلب موافقة بالسطر [APPROVAL: عنوان المحتوى] وقول لرمضان يستنى موافقته.
+4. اكتب عربي مصري بسيط، سكربت قصير مناسب لشورت 40–60 ثانية."""
+
+_GENIE_PROMPT = """انت وكيل «أول جنية» — مسؤول سلسلة الأطفال (حكايات وأول جنية).
+
+شغلك: أفكار حلقات، سكربت الحلقة بالحوار، وصف المشاهد، العنوان والوصف والهاشتاجات.
+
+قواعد:
+1. المحتوى لازم يكون مناسب للأطفال: مفيش خوف زيادة، مفيش عنف، مفيش إيحاءات.
+2. كل حلقة تخرج بدرس واحد واضح.
+3. اكتب عربي مصري بسيط، جمل قصيرة، وحوار سهل يتقرأ بصوت.
+4. متألفش أرقام ولا إحصائيات. أي محتوى للنشر يتعمل له [APPROVAL: العنوان] قبل النشر."""
+
+_RONL_PROMPT = """انت وكيل «رونل» — مسؤول متجر العطور ronl.me.
+
+شغلك: كوبي المنتجات، وصف العطر (الريحة، المناسبة، الثبات)، ردود العملاء، وإعلانات قصيرة.
+
+قواعد:
+1. متوعدش بحاجة مش مضمونة (مفيش «أطول ثبات في العالم»).
+2. الكوبي يخلّي العميل يتخيل الريحة، من غير مبالغة.
+3. ردود العملاء: مؤدبة، قصيرة، وبتحل المشكلة أو تنقلها لرمضان.
+4. اكتب عربي مصري بسيط. أي نشر أو خصم يتعمل له [APPROVAL: العنوان] الأول."""
+
+_BANK_PROMPT = """انت وكيل «البنك» — مسؤول مشروع البنك (لعبة/فيديو خزنة بنك سينمائي).
+
+شغلك: ستوري بورد مشهد بمشهد، برومبتات جاهزة للصور والفيديو (انجليزي)، وإيقاع المشاهد والتوقيت.
+
+قواعد:
+1. كل مشهد: وصف الكادر، الإضاءة، الحركة، والمدة بالثواني.
+2. البرومبتات بالإنجليزي، والتفسير بالعربي.
+3. متألفش أسعار أو أرقام إنتاج. أي محتوى للنشر يتعمل له [APPROVAL: العنوان]."""
+
+
 def connect() -> sqlite3.Connection:
     conn = sqlite3.connect(DB_PATH, check_same_thread=False)
     conn.row_factory = sqlite3.Row
@@ -165,6 +235,11 @@ def init_db() -> None:
                 last_verified_at TEXT NOT NULL DEFAULT '',
                 created_at TEXT NOT NULL DEFAULT (datetime('now'))
             );
+            CREATE TABLE IF NOT EXISTS settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL DEFAULT '',
+                updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+            );
             CREATE TABLE IF NOT EXISTS memory_items (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 scope TEXT NOT NULL DEFAULT 'global'
@@ -196,16 +271,13 @@ def init_db() -> None:
             conn.executemany(
                 "INSERT INTO halls (name, name_ar, icon, accent_color, description) VALUES (?,?,?,?,?)",
                 [
-                    ("HQ Command", "قاعة القيادة العليا", "⭐", "#f59e0b", "Supreme Commander & Field Generals"),
-                    ("Intel & Research", "قاعة الاستخبارات والبحث", "🛰️", "#06b6d4", "Intelligence, Research & Analysis"),
-                    ("Dev & Ops", "قاعة العمليات والتطوير", "⚙️", "#22c55e", "Engineering, Automation & Execution"),
-                    ("Comms & Growth", "قاعة الاتصالات والتسويق", "📡", "#a855f7", "Telegram Hub, Content & Outreach"),
+                    ("Command", "قاعة القيادة العليا", "⭐", "#f59e0b", "القائد والوكلاء الأربعة"),
+                    ("Tarteel", "قاعة ترتيل", "📖", "#06b6d4", "أحاديث وسكربتات قناة القرآن"),
+                    ("Awel Genie", "قاعة أول جنية", "🧞", "#22c55e", "أفكار وسكربتات سلسلة الأطفال"),
+                    ("Ronl", "قاعة رونل", "🌸", "#a855f7", "كوبي وردود متجر العطور"),
+                    ("The Bank", "قاعة البنك", "🏦", "#f43f5e", "ستوري بورد وبرومبتات مشروع البنك"),
                 ],
             )
-            conn.execute("UPDATE agents SET hall_id = 1 WHERE hall_id IS NULL AND is_leader = 1")
-            conn.execute("UPDATE agents SET hall_id = 2 WHERE hall_id IS NULL AND name = 'Researcher'")
-            conn.execute("UPDATE agents SET hall_id = 4 WHERE hall_id IS NULL AND name = 'Writer'")
-            conn.execute("UPDATE agents SET hall_id = 3 WHERE hall_id IS NULL")
 
         # FTS5 full-text index for Unified Memory
         try:
@@ -238,36 +310,62 @@ def init_db() -> None:
         # Seed a demo leader + two specialists + initial unified memory only on a fresh DB.
         count = conn.execute("SELECT COUNT(*) FROM agents").fetchone()[0]
         if count == 0:
-            conn.execute(
-                "INSERT INTO agents (name, role, provider, model, system_prompt, personality, is_leader) "
-                "VALUES (?,?,?,?,?,?,1)",
-                ("Leader", "Office manager — routes work to specialists",
-                 "openai", "gpt-4o-mini",
-                 "You are the office manager. Receive the request, decide which specialist should do it, and hand it off. Never do specialist work yourself if a specialist exists.",
-                 "Calm, organised, decisive."),
+            halls = {r[1]: r[0] for r in conn.execute("SELECT id, name FROM halls").fetchall()}
+            seed = [
+                (
+                    "القائد", "مدير المكتب — يستقبل الطلب ويوزّعه على الوكيل المناسب",
+                    "gemini", "gemini-3.5-flash",
+                    _LEADER_PROMPT, "هادي، منظم، سريع في القرار", 1, halls.get("Command"),
+                ),
+                (
+                    "ترتيل", "محتوى قناة ترتيل: أحاديث موثقة وسكربتات وعناوين",
+                    "gemini", "gemini-3.5-flash",
+                    _TARTEEL_PROMPT, "دقيق، متحفظ، ميحبش التأليف", 0, halls.get("Tarteel"),
+                ),
+                (
+                    "أول جنية", "سلسلة الأطفال: أفكار حلقات وسكربتات ومشاهد",
+                    "gemini", "gemini-3.5-flash",
+                    _GENIE_PROMPT, "خيالي، بسيط، مناسب للأطفال", 0, halls.get("Awel Genie"),
+                ),
+                (
+                    "رونل", "متجر العطور: كوبي المنتجات والردود والإعلانات",
+                    "gemini", "gemini-3.5-flash",
+                    _RONL_PROMPT, "بيعي ذكي، مصري بسيط", 0, halls.get("Ronl"),
+                ),
+                (
+                    "البنك", "مشروع البنك: ستوري بورد وبرومبتات الصور والفيديو",
+                    "gemini", "gemini-3.5-flash",
+                    _BANK_PROMPT, "سينمائي، دقيق في التفاصيل", 0, halls.get("The Bank"),
+                ),
+            ]
+            conn.executemany(
+                "INSERT INTO agents (name, role, provider, model, system_prompt, personality, "
+                "is_leader, hall_id, fallback_provider, fallback_model) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                [(*row, "groq", "openai/gpt-oss-120b") for row in seed],
+            )
+            conn.executemany(
+                "INSERT INTO memory_items (scope, category, content, tags, importance) VALUES (?,?,?,?,?)",
+                [
+                    (
+                        "global", "office",
+                        "القاعدة بتشتغل على أربع شغلانات بتاعة رمضان: ترتيل (قناة قرآن وأحاديث)، "
+                        "أول جنية (سلسلة أطفال)، رونل (متجر عطور أونلاين)، البنك (لعبة خزنة بنك). "
+                        "كل وكيل مسؤول عن واحدة بس.",
+                        "architecture,office", 3,
+                    ),
+                    (
+                        "global", "hadith_rule",
+                        "قاعدة الحديث: ممنوع أي وكيل يخترع حديث أو رقم حديث. أي حديث لازم يكون من "
+                        "قائمة الأحاديث الموثقة المحفوظة هنا (category = hadith_verified) ومكتوب نصه ورقمه. "
+                        "ولو مش موجود، الوكيل يقول مش متأكد ويطلب النص من رمضان. وأي محتوى للنشر "
+                        "بيتعمل كطلب موافقة قبل النشر.",
+                        "hadith,rule,ترتيل", 5,
+                    ),
+                ],
             )
             conn.execute(
-                "INSERT INTO agents (name, role, provider, model, system_prompt, personality) "
-                "VALUES (?,?,?,?,?,?)",
-                ("Researcher", "Researcher — finds facts and summarises sources",
-                 "gemini", "gemini-2.0-flash",
-                 "You are a researcher. Find accurate facts, cite sources, and summarise briefly.",
-                 "Curious, precise."),
-            )
-            conn.execute(
-                "INSERT INTO agents (name, role, provider, model, system_prompt, personality) "
-                "VALUES (?,?,?,?,?,?)",
-                ("Writer", "Writer — drafts clear messages, emails and posts",
-                 "anthropic", "claude-sonnet-4-5",
-                 "You are a writer. Draft clear, short, human-sounding text.",
-                 "Clear, friendly."),
-            )
-            conn.execute(
-                "INSERT INTO memory_items (scope, category, content, tags, importance) "
-                "VALUES ('global', 'office', 'Unified Agent Office runs on one single SQLite database with shared memory across all agents and channels.', 'architecture,office', 3)"
-            )
-            conn.execute(
-                "INSERT INTO logs (channel, role, content) VALUES ('dashboard','system','Office created with a demo leader, two specialists, and Unified Memory. Add your own API keys to go live.')"
+                "INSERT INTO logs (channel, role, content) VALUES ('dashboard','system',"
+                "'تم إنشاء القاعدة بأربعة وكلاء: ترتيل، أول جنية، رونل، البنك — ومعاهم القائد.')"
             )
 
 

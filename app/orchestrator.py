@@ -6,8 +6,24 @@ from typing import Optional
 from app import db, memory
 from app.llm import chat as llm_chat, estimate_cost_usd
 
-HANDOFF_RE = re.compile(r"HANDOFF:\s*@?([\w\-]+)\s*\|\s*(.+)", re.IGNORECASE)
+HANDOFF_RE = re.compile(r"HANDOFF:\s*@?([^|\n]+?)\s*\|\s*(.+)", re.IGNORECASE)
 REMEMBER_RE = re.compile(r"\[REMEMBER:\s*(.+?)\]", re.IGNORECASE)
+APPROVAL_RE = re.compile(r"\[APPROVAL:\s*(.+?)\]", re.IGNORECASE)
+
+
+def _norm(name: str) -> str:
+    return (name or "").strip().lstrip("@").strip().lower()
+
+
+def _match_specialist(specialists: list, target: str):
+    wanted = _norm(target)
+    for spec in specialists:
+        if _norm(spec["name"]) == wanted:
+            return spec
+    for spec in specialists:
+        if wanted and (wanted in _norm(spec["name"]) or _norm(spec["name"]) in wanted):
+            return spec
+    return None
 
 
 def _load_agent(conn, agent_id: Optional[int]) -> Optional[dict]:
@@ -102,7 +118,7 @@ async def run_turn(
     # 4. Execute HANDOFF: @AgentName | <subtask> directives (chain / fan-out)
     handoffs = []
     for target_name, subtask in HANDOFF_RE.findall(reply_text):
-        spec = next((s for s in specialists if s["name"].lower() == target_name.lower()), None)
+        spec = _match_specialist(specialists, target_name)
         if not spec:
             continue
         with db.connect() as conn:
@@ -128,6 +144,39 @@ async def run_turn(
                 (spec["id"], spec_res["provider"], spec_res["model"], spec_res.get("tokens", 0), spec_res.get("cost_usd", 0.0)),
             )
         handoffs.append({"agent": spec["name"], "task_id": task_id, "reply": spec_res["content"]})
+
+    # 4.5 Any [APPROVAL: ...] marker becomes a pending approval the commander decides on.
+    approvals = []
+    for title in APPROVAL_RE.findall(reply_text):
+        clean = title.strip()
+        if not clean:
+            continue
+        with db.connect() as conn:
+            cur = conn.execute(
+                "INSERT INTO approvals (title, description, agent_id) VALUES (?,?,?)",
+                (clean[:180], f"طلب موافقة من {agent['name']} على النشر", agent["id"]),
+            )
+            approvals.append({"id": cur.lastrowid, "title": clean[:180]})
+    reply_text = APPROVAL_RE.sub("", reply_text).strip()
+
+    # 4.6 Hadith guard for the ترتيل agent: nothing quoted without a verified list.
+    if "ترتيل" in (agent.get("name") or ""):
+        quoted = ("«" in reply_text and "»" in reply_text) or "صحيح" in reply_text
+        with db.connect() as conn:
+            verified = conn.execute(
+                "SELECT COUNT(*) FROM memory_items WHERE category='hadith_verified'"
+            ).fetchone()[0]
+        if quoted and verified == 0:
+            reply_text += (
+                "\n\n⚠️ تنبيه: الرد فيه حديث مش موثق عندي. القاعدة مش بتسمح بنشر حديث من غير "
+                "قائمة موثقة، فده مسودة للمراجعة بس — ابعتلي نص الحديث ورقمه وأنا أثبته في القائمة."
+            )
+            with db.connect() as conn:
+                cur = conn.execute(
+                    "INSERT INTO approvals (title, description, agent_id) VALUES (?,?,?)",
+                    ("مراجعة حديث قبل النشر", "الرد فيه حديث مش موجود في قائمة الأحاديث الموثقة", agent["id"]),
+                )
+                approvals.append({"id": cur.lastrowid, "title": "مراجعة حديث قبل النشر"})
 
     # 5. Optional Cross-Model Peer Verification
     verification = None
@@ -172,6 +221,7 @@ async def run_turn(
         "cost_usd": cost_usd,
         "failover_used": result.get("failover_used", False),
         "handoffs": handoffs,
+        "approvals": approvals,
         "saved_memories": saved_memories,
         "verification": verification,
     }
