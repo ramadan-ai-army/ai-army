@@ -81,6 +81,7 @@ LOGIN_HTML = """<!DOCTYPE html>
 <html lang="ar" dir="rtl"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>دخول القاعدة</title><style>
+*{{box-sizing:border-box}}
 body{{margin:0;min-height:100vh;display:grid;place-items:center;background:#070b0f;color:#f1f5f9;
 font-family:"Segoe UI",system-ui,sans-serif;padding:20px}}
 .box{{width:100%;max-width:360px;background:#111c19;border:1px solid rgba(34,197,94,.25);
