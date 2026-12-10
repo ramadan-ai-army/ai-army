@@ -84,11 +84,14 @@ UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
 # ---- dashboard access control -------------------------------------------------
 COOKIE_NAME = "army_session"
 _login_hits: dict = {}
-PUBLIC_PREFIXES = ("/login", "/logout", "/static/", "/favicon", "/healthz", "/links")
+PUBLIC_PREFIXES = ("/login", "/logout", "/static/", "/favicon", "/healthz", "/links", "/manifest")
 
 LOGIN_HTML = """<!DOCTYPE html>
 <html lang="ar" dir="rtl"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="manifest" href="/manifest-app.webmanifest">
+<meta name="theme-color" content="#0d1117">
+<link rel="apple-touch-icon" href="/static/icons/icon-192.png">
 <title>دخول القاعدة</title><style>
 *{{box-sizing:border-box}}
 body{{margin:0;min-height:100vh;display:grid;place-items:center;background:#070b0f;color:#f1f5f9;
@@ -150,7 +153,9 @@ LINKS_HTML = """<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="manifest" href="/manifest.webmanifest">
 <meta name="theme-color" content="#0d1117">
+<link rel="apple-touch-icon" href="/static/icons/icon-192.png">
 <title>لينكات شغلي</title>
 <style>
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
@@ -215,6 +220,20 @@ LINKS_HTML = """<!DOCTYPE html>
   <p class="foot">لو عايزها على الشاشة الرئيسية: من كروم ← القائمة ← إضافة إلى الشاشة الرئيسية.</p>
 </body>
 </html>"""
+
+
+@app.get("/manifest.webmanifest")
+def manifest_links():
+    return FileResponse(
+        STATIC_DIR / "manifest.webmanifest", media_type="application/manifest+json"
+    )
+
+
+@app.get("/manifest-app.webmanifest")
+def manifest_app():
+    return FileResponse(
+        STATIC_DIR / "manifest-app.webmanifest", media_type="application/manifest+json"
+    )
 
 
 @app.get("/links", response_class=HTMLResponse)
