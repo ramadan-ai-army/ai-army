@@ -84,7 +84,7 @@ UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
 # ---- dashboard access control -------------------------------------------------
 COOKIE_NAME = "army_session"
 _login_hits: dict = {}
-PUBLIC_PREFIXES = ("/login", "/logout", "/static/", "/favicon", "/healthz", "/links", "/manifest")
+PUBLIC_PREFIXES = ("/login", "/logout", "/static/", "/favicon", "/healthz", "/links", "/manifest", "/sw.js")
 
 LOGIN_HTML = """<!DOCTYPE html>
 <html lang="ar" dir="rtl"><head><meta charset="utf-8">
@@ -92,6 +92,8 @@ LOGIN_HTML = """<!DOCTYPE html>
 <link rel="manifest" href="/manifest-app.webmanifest">
 <meta name="theme-color" content="#0d1117">
 <link rel="apple-touch-icon" href="/static/icons/icon-192.png">
+<script>if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js");</script>
+<meta name="mobile-web-app-capable" content="yes">
 <title>دخول القاعدة</title><style>
 *{{box-sizing:border-box}}
 body{{margin:0;min-height:100vh;display:grid;place-items:center;background:#070b0f;color:#f1f5f9;
@@ -156,6 +158,8 @@ LINKS_HTML = """<!DOCTYPE html>
 <link rel="manifest" href="/manifest.webmanifest">
 <meta name="theme-color" content="#0d1117">
 <link rel="apple-touch-icon" href="/static/icons/icon-192.png">
+<script>if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js");</script>
+<meta name="mobile-web-app-capable" content="yes">
 <title>لينكات شغلي</title>
 <style>
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
@@ -226,6 +230,13 @@ LINKS_HTML = """<!DOCTYPE html>
 def manifest_links():
     return FileResponse(
         STATIC_DIR / "manifest.webmanifest", media_type="application/manifest+json"
+    )
+
+
+@app.get("/sw.js")
+def service_worker():
+    return FileResponse(
+        STATIC_DIR / "sw.js", media_type="application/javascript"
     )
 
 
